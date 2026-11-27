@@ -13,6 +13,28 @@ lab_infrastructure:
       PolyStrata (Strata fork targeting lower-power / consumer home hardware).
       CRS is llama.cpp-based but its server is currently offline.
     api: "OpenAI-compatible, http://<host>:8080/v1"
+  power_estimation:
+    status: "planned - Redfish collector intended to run on CRS (always-on, future Jenkins host)"
+    blocker: >
+      No Redfish endpoint answers on the LAN today. Supermicro BMCs (iBMC /
+      AST2500 on the X11 generation) sit on a separate dedicated management
+      port that must be cabled and given an IP before anything can poll it.
+      Verify BMC firmware Redfish support; X11-era iBMC may need the ODP plugin
+      for full sensor exposure, and newer schemas move power under
+      PowerSubsystem / EnvironmentMetrics.
+    measured_idle_gpu_watts:
+      MSI: "RTX 2070: 11.0 W (18% util, 7.6GB VRAM in use)"
+      MSI2: "RTX 5070 Ti Laptop: 7.9 W (idle, 9.9GB VRAM resident)"
+      CLEVO: "T1000 8GB: draw not reported, power.limit 50 W"
+      CRS: "T1000 8GB: draw not reported, power.limit 50 W"
+      ENG-LLM3: >
+        8 A16 slices drawing 12.7-18.7 W each at idle, each hard-capped at 62.5 W
+        (500 W ceiling for both boards combined). Whole box estimated 150-250 W
+        continuous including a 12C Xeon and 191GB ECC RAM, on redundant 1400 W PSUs.
+    note: >
+      ENG-LLM3 is under a time-boxed evaluation and lives in the house, so its
+      watt-hours and heat load are a first-class constraint, not an afterthought.
+      Keep permanent services off it until the cost is measured.
   network:
     switch_uplink: "1 Gbps on MSI, CLEVO, ENG-LLM3 (X550)"
     bottlenecks:
