@@ -1,72 +1,163 @@
 # Home & Remote Lab Inventory - /configs/inventory.yaml
-# Last Updated: 2026-04-19
-# Focus: QA Automation, AI Networking, & LLM Prototyping
+# Last Updated: 2026-11-26
+# Focus: Local LLM inference, llama.cpp forks, and fine-tuning prototypes
+# Collected by remote WMI/CIM + nvidia-smi + filesystem scan of weight files.
+# Credentials, account names and host-level config are intentionally omitted.
 
 lab_infrastructure:
-  isp: "Sonic Fiber"
-  primary_stack: ["WSL2", "Docker", "Ansible", "Jenkins", "Playwright", "n8n"]
+  platform: "Windows 11 (Pro / IoT Enterprise LTSC) - all nodes"
+  inference_engine:
+    notes: >
+      Every node runs a forked llama.cpp stack, not stock llama.cpp and not
+      Ollama. ENG-LLM3 runs Strata (llama.cpp fork). MSI, MSI2 and CLEVO run
+      PolyStrata (Strata fork targeting lower-power / consumer home hardware).
+      CRS is llama.cpp-based but its server is currently offline.
+    api: "OpenAI-compatible, http://<host>:8080/v1"
+  network:
+    switch_uplink: "1 Gbps on MSI, CLEVO, ENG-LLM3 (X550)"
+    bottlenecks:
+      - "CRS: USB Wi-Fi 6 NIC, negotiated ~432 Mbps - worst link on the fleet"
+      - "MSI2: 2.5 GbE NIC present but unused, running Wi-Fi 7 (~2.88 Gbps link)"
+    upgrade_candidate: "2.5 GbE switch + cabling would cover MSI2, CLEVO, ENG-LLM3, MSI"
 
 home_fleet:
-  - hostname: "Lenovo-Legion-Pro-7i"
-    role: "Control Plane / DevOps Hub"
-    hosts: 192.168.1.2
-    specs:
-      cpu: "Intel i9-14900HX"
-      ram: "32GB DDR5"
-      gpu: "RTX 4090 (16GB VRAM)"
-    active_projects: ["Jenkins Controller", "Automation Framework Execution"]
-
-  - hostname: "MSI-Vector-A16"
-    role: "Logic Hub / Simulation Engine"
-    hosts: 192.168.1.3
-    specs:
-      cpu: "AMD Ryzen 9 8940HX"
-      ram: "16GB DDR5"
-      gpu: "RTX 5070 Ti (12GB VRAM)"
-    active_projects: ["Local LLM Inference (Ollama)", "Network Simulations"]
-
-  - hostname: "Clevo-P65-P67"
-    role: "Local LLM Inference"
-    hosts: 192.168.1.5
-    specs:
-      cpu: "Intel i7-6700HQ"
-      ram: "16GB DDR4"
-      gpu: "GTX 980M (8GB VRAM)"
-    active_projects: ["Local LLM Inference (Ollama)", "Agentic Logic Hub"]
-
-  - hostname: "Supermicro-X11SSV-Q"
-    role: "4K Media / Dedicated Orchestrator (n8n)"
-    hosts: 192.168.1.6
-    specs:
-      cpu: "Intel i7-6700K (4.0GHz)"
-      ram: "16GB"
-      gpu: "Radeon Pro WX 4100 (4GB VRAM)"
-    active_projects: ["4K Entertainment", "24/7 n8n Orchestration", "Agentic Logic Hub"]
-
-  - hostname: "MSI-GP65-Leopard"
-    role: "Travel / Mobile Node"
+  - hostname: "MSI"
+    role: "Mobile node / agent host"
     hosts: 192.168.1.4
+    engine: "PolyStrata"
     specs:
-      cpu: "Intel i7-10750H"
+      os: "Windows 11 Pro (26200)"
+      cpu: "Intel i7-10750H (6C/12T)"
+      ram: "32GB"
+      gpu: "NVIDIA RTX 2070 (8GB VRAM)"
+      nic: "Realtek 1 Gbps Ethernet"
+      storage: "C: 152GB free / 924GB - D: 480GB free"
+    served_models:
+      - name: "tiel-coder-35b-a3b-ud-q4_k_xl"
+        size_gb: 21.2
+        ctx: 131072
+        modalities: ["text", "image"]
+    notes:
+      - "llama.cpp checkout present, no weight files in the usual roots."
+      - "MoE (A3B) keeps a 35B model usable in 8GB, but at low throughput."
+
+  - hostname: "MSI2"
+    role: "Best single GPU on the fleet / large-model dev node"
+    hosts: 192.168.1.3
+    engine: "PolyStrata"
+    chassis: "MSI Vector A16 HX (A8WHG)"
+    specs:
+      os: "Windows 11 Pro (26200)"
+      cpu: "AMD Ryzen 9 8940HX (16C/32T)"
+      ram: "32GB DDR5 (2 slots, upgrade headroom)"
+      gpu: "NVIDIA RTX 5070 Ti Laptop (12GB VRAM, Blackwell, driver 616.56)"
+      nic: "2.5 GbE Realtek (unused) / MediaTek Wi-Fi 7 (~2.88 Gbps)"
+      storage: "C: 315GB free / 924GB"
+      display_out: "2560x1600 @ 240Hz"
+    served_models:
+      - name: "qwen3.8-flash-next-gsq-rco-iq2_xs"
+        size_gb: 63.3
+        shards: 2
+        ctx: 131072
+        modalities: ["text", "image"]
+        note: "Heavily quantised; spills into system RAM"
+    notes:
+      - "Only realistic QLoRA candidate on this side of the lab: 7-9B comfortable, 14B tight."
+      - "Wiring the idle 2.5 GbE port is the cheapest network win available."
+      - "RAM is 32GB while the loaded model is 63GB - offload is doing real work here."
+
+  - hostname: "CLEVO"
+    role: "Mid-size inference node"
+    hosts: 192.168.1.5
+    engine: "PolyStrata"
+    chassis: "CLEVO (reports as 'Jupiter Systems CRS_4K.1 Series 1307')"
+    specs:
+      os: "Windows 11 Pro (26100)"
+      cpu: "Intel i7-6700K (4C/8T)"
       ram: "16GB"
-      gpu: "RTX 2070 (8GB VRAM)"
-    active_projects: ["Remote Access Jump-box", "Mobile Development"]
+      gpu: "NVIDIA T1000 (8GB VRAM, driver 596.86)"
+      nic: "Intel I219-LM 1 Gbps Ethernet"
+      storage: "C: 148GB free / 231GB - D: 283GB free / 954GB"
+    served_models:
+      - name: "inkling-2-mini-ud-q3_k_xl"
+        size_gb: 12.7
+        ctx: 65536
+        modalities: ["text", "image"]
+    available_weights:
+      - "qwen3.6-35b-a3b-iq3_s (12.7GB)"
+      - "ornith-1.5-9b-mtp-iq4_xs (5.1GB) + mmproj"
+    notes:
+      - "Hardware changed since the 2026-04-19 inventory: GTX 980M -> T1000 8GB, 16GB -> still 16GB."
+      - "16GB system RAM is the binding constraint, not the T1000."
 
-remote_poc_servers:
-  - hostname: "ENG-LLM1"
-    location: "Work Lab"
-    role: "RAG / Inference POC"
+  - hostname: "CRS"
+    role: "TBD - open question after GPU upgrade"
+    hosts: 192.168.1.6
+    engine: "llama.cpp fork (server currently offline)"
+    chassis: "Supermicro X11SSV-Q"
     specs:
-      cpu: "Intel Xeon Silver 4310"
-      ram: "128GB"
-      gpu: "Dual NVIDIA Quadro P1000 (8GB Total VRAM)"
-    active_projects: ["Vector DB Ingestion", "Scalable RAG POC"]
+      os: "Windows 11 IoT Enterprise LTSC (26100)"
+      cpu: "Intel i7-6700K (4C/8T)"
+      ram: "16GB"
+      gpu: "NVIDIA T1000 (8GB VRAM, driver 472.47 - older branch, worth updating)"
+      nic: "USB Wi-Fi 6 (~432 Mbps) - weakest link on the fleet"
+      storage: "C: 318GB free / 476GB - D: 1432GB free / 1908GB (most free space in the lab)"
+    served_models: []
+    available_weights:
+      - "gemma-4-26b-a4b-it-ud-iq4_nl (12.7GB) - MoE, only ~4B active"
+      - "gemma-4-e2b-it IQ4_XS / Q4_K_M (~2.9GB)"
+      - "embeddinggemma-2-q8_0 (0.3GB)"
+    notes:
+      - "Profile: small GPU + lots of disk + poor network."
+      - "Natural fits: embeddings / reranker / small-fast chat, or the model
+         repository other nodes pull weights from."
+      - "The 26B-A4B MoE already downloaded is a good match for 8GB."
+      - "Wire it before it takes on any role that involves moving weights."
 
-  - hostname: "ENG-LLM2"
-    location: "Work Lab"
-    role: "Ampere Compute Prototype"
+remote_lab_servers:
+  - hostname: "ENG-LLM3"
+    aka: "jupiter"
+    role: "Inference anchor / highest aggregate capacity"
+    hosts: 192.168.1.10
+    engine: "Strata"
+    chassis: "Supermicro SYS-1019GP-TT"
     specs:
-      cpu: "Intel Xeon Silver 4208"
-      ram: "192GB"
-      gpu: "NVIDIA A16 (64GB VRAM Pool)"
-    active_projects: ["High-Density LLM Inference", "Large Model Prototyping"]
+      os: "Windows 11 IoT Enterprise LTSC (26100)"
+      cpu: "Intel Xeon Silver 4214R (12C/24T)"
+      ram: "191GB"
+      gpu: "2x NVIDIA A16 quad-GPU boards = 8 visible A16 slices, 16GB each (128GB total, driver 596.36)"
+      gpu_caveat: >
+        The A16 is a virtualisation board: memory presents as eight independent
+        16GB slices at ~200 GB/s each, with no NVLink between them. Good for many
+        models concurrently or an MoE whose experts shard across slices; poor for
+        one dense model needing a single large pool.
+      nic: "Intel X550 1 Gbps Ethernet"
+      storage: "C: 108GB free / 476GB - D: 850GB free / 893GB - E: 343GB free / 477GB"
+    served_models:
+      - name: "qwen3.8-flash-next-gsq-rco-iq3_s"
+        size_gb: 77.9
+        shards: 2
+        ctx: 131072
+        modalities: ["text", "image"]
+        note: "Served with llamaswap token-budget metadata"
+    available_weights:
+      - "tiel-coder-35b-a3b-mtp-ud-q4_k_xl (21.2GB)"
+      - "qwen3.6-35b-a3b-iq4_xs (16.4GB)"
+      - "ornith-1.5-9b-gsq-rco-iq3_m (3.9GB) + mmproj"
+      - "mtp-q2_0 draft model (0.8GB)"
+    notes:
+      - "Holds ~78% of the fleet's total VRAM (128 of 164GB)."
+      - "Open question to revisit: whether both A16 boards are needed, and how
+         to partition slices per use case."
+      - "C: has only 108GB free - keep weights on D:/E:, though note E: also
+         holds the second copy of the served 78GB model."
+
+fleet_totals:
+  total_vram_gb: 164
+  vram_distribution: "ENG-LLM3 128 / MSI2 12 / CLEVO 8 / CRS 8 / MSI 8"
+  ram_total_gb: 286
+  observations:
+    - "Capacity is concentrated in one node; the four home nodes are all 8-12GB class."
+    - "Fine-tuning realistically lives on MSI2 (QLoRA 7-14B) and ENG-LLM3
+       (capacity, but per-slice bandwidth makes it a better serving than training box)."
+    - "No node-to-node model distribution is practical until CRS is wired."
