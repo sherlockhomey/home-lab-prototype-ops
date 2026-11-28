@@ -45,9 +45,13 @@ refuses any wider window. The arm harness used for the round is documented in
 
 ## Next
 
-1. **MSI2 (192.168.1.3)** — already tuned; tune the existing draft/spec parameters. Note
-   it runs a different engine binary (`strata.exe`) and architecture, so its `--spec` and
-   int8-KV vocabulary does not exist in `strata-poly`; only the method carries over.
+1. **MSI2 (192.168.1.3)** — already tuned; tune the existing draft/spec parameters. Its
+   launch config keeps `--max-context 131072` and that is a firm requirement too, same as
+   MSI-GP65: verify the window end to end rather than trusting the config line. Note it
+   runs a different engine binary (`strata.exe`) and architecture, so its `--spec` and
+   int8-KV vocabulary does not exist in `strata-poly` and vice versa — re-derive the flag
+   list from each binary's own `--help`. That config already pins int8 KV and `--spec 4`;
+   measure what each costs rather than assuming either is free.
 2. Slots. MSI-GP65 measured: `terminal\serve\server.py` serialises requests on a FIFO, so
    there is no engine slot to set on that box, and a queued second request loses latency
    (23.4 s against 13.1 s) but not throughput. ENG-LLM3 still to be measured at 2.
