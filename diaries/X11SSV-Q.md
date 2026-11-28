@@ -1,7 +1,7 @@
-# CLEVO (192.168.1.5) — PolyStrata tuning log, 2026-11-27
+# Supermicro X11SSV-Q (CLEVO, 192.168.1.5) — PolyStrata tuning log, 2026-11-27
 
-Box: Supermicro X11SSV-Q desktop (the old CLEVO P65 laptop died; only its drive moved
-here — the earlier "laptop" framing in `Clevo-P65.md` is stale). i7-6700K, 2 x 8 GB
+Box: Supermicro X11SSV-Q desktop. The old CLEVO P65 laptop died and only its drive moved
+here, hence the hostname. i7-6700K, 2 x 8 GB
 DDR4-2667 in 2 slots (board ceiling 32 GB), T1000 8 GB (Turing, sm_75), no battery.
 Drives: iDsonix 954 GB on D:, Samsung 850 EVO M.2 250 GB on C:. **Both report bus
 `IDE`** — the M.2 socket on this board is SATA-only, so an NVMe drive will not drop
