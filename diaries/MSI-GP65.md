@@ -64,7 +64,7 @@ benchmark method, and [X11SSV-Q.md](X11SSV-Q.md) for the previous round's result
 - Engine: PolyStrata `strata-poly.exe`. Repos already present —
   `C:\Users\Garnell\repos\PolyStrata\` (engine + docs),
   `C:\Users\Garnell\repos\PolyStrata-data\` (models, packs),
-  `C:\Users\Garnell\repos\PolyStrata\` `C:\Users\Garnell\repos\llama.cpp\`.
+  `C:\Users\Garnell\repos\llama.cpp\`.
 - Model served: `tiel-coder-35b-a3b-ud-q4_k_xl` (MoE, ~3B active). Endpoint
   `http://192.168.1.4:8080/v1/chat/completions` (`/v1/completions` returns 404).
 - Launch: `terminal\run-...bat` → `terminal\serve\server.py --engine strata --config
@@ -82,10 +82,14 @@ T1000 plus a RAM ceiling that blocked the pinned-expert tier; neither applies.
 
 ## Hard requirement
 
-**Context must stay at 131,072.** Not negotiable. This box is being built as the
-number-two model, with MSI2 (192.168.1.3) as the main one if ENG-LLM3 proves too
-costly in power. Fine-tuning the config is welcome; anything that lowers the context
-window is off the table.
+**Context must stay at 131,072 (132k).** Not negotiable — it is a stated requirement,
+not a preference. This box is being built as the **number-two model**, with MSI2
+(192.168.1.3) as the **main** model if ENG-LLM3 proves too costly in power. Fine-tuning
+the config is welcome; anything that lowers the context window is off the table. Note
+the consequence: at 132k the KV cache is the thing that will eat the 8 GB of VRAM, so
+the levers here are KV quantisation (`--kv q8_0` / int8) and the prompt-cache sizing,
+not a smaller window — the opposite of what I did on X11SSV-Q, where I cut context to
+32768. Do not copy that part of the previous round across.
 
 ## Known headroom before measuring
 
