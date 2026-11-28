@@ -25,3 +25,22 @@ Method that worked on X11SSV-Q, one variable at a time: pick a fixed config, res
 engine, run this script, change one machine-level `STRATA_*` environment variable,
 restart, run again. Compare REP1/REP2 pairs. The engine resets its expert cache on every
 restart, so let it sit ~50 s after start before measuring.
+
+## Done
+
+X11SSV-Q (192.168.1.5): see [../diaries/X11SSV-Q.md](../diaries/X11SSV-Q.md). Config kept
+at context 32768, `--kv q8_0`, `--ram-experts-mib -1`; warm decode 14-20 tok/s. Rejected
+there: `STRATA_SM75_PERF=1` (prompt 15.1 vs 22.5 tok/s) and a wider CPU prompt share.
+
+## Next
+
+1. **MSI-GP65 (192.168.1.4)** — this is the machine Linger runs on, so no WinRM is
+   needed and a restart is a local action. Biggest headroom: the launch config
+   `terminal\strata-tiel-ud-q4_k_xl.json` loads an MTP draft model but passes no
+   `--draft` / `--spec` flags, so speculative decoding never runs. Compare against
+   MSI2's flag set, which already has draft + int8 KV + mmap-experts + spec decode.
+2. **MSI2 (192.168.1.3)** — already tuned; tune the existing draft/spec parameters.
+3. Settle slots per machine after each round (plan: ENG-LLM3 2, the rest 1), because
+   expert spill makes a second concurrent request cost far more than compute-split alone.
+
+Backups of every launch config touched: `.bak` on MSI, `.bak2` on X11SSV-Q.
