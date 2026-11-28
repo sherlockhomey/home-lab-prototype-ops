@@ -32,15 +32,25 @@ X11SSV-Q (192.168.1.5): see [../diaries/X11SSV-Q.md](../diaries/X11SSV-Q.md). Co
 at context 32768, `--kv q8_0`, `--ram-experts-mib -1`; warm decode 14-20 tok/s. Rejected
 there: `STRATA_SM75_PERF=1` (prompt 15.1 vs 22.5 tok/s) and a wider CPU prompt share.
 
+MSI-GP65 (192.168.1.4): see [../diaries/MSI-GP65.md](../diaries/MSI-GP65.md). Kept
+`--prompt-batch 2048 --ram-experts-mib -1` with context **131072 unchanged**; prompt read
+558 → 765 tok/s, warm decode 48.9 → 64.3 tok/s. Rejected: `--kv q8_0` — on this
+architecture the 132k attention cache is only ~142 MiB in fp16, so quantising it frees
+nothing and cost 13% on long prompts — plus `--ram-experts-mib 12288` (decode halved),
+`--threads 12`, `--kv-resident 32768`, `--vram-pool`, `--window 1`, `STRATA_BF16_TC=1`.
+The assumption that this box ran without speculative decoding was wrong: `strata-poly`
+takes its MTP draft block from the model file and runs it at `--window 8` by default, and
+refuses any wider window. The arm harness used for the round is documented in
+[polystrata-arm-harness.md](polystrata-arm-harness.md).
+
 ## Next
 
-1. **MSI-GP65 (192.168.1.4)** — this is the machine Linger runs on, so no WinRM is
-   needed and a restart is a local action. Biggest headroom: the launch config
-   `terminal\strata-tiel-ud-q4_k_xl.json` loads an MTP draft model but passes no
-   `--draft` / `--spec` flags, so speculative decoding never runs. Compare against
-   MSI2's flag set, which already has draft + int8 KV + mmap-experts + spec decode.
-2. **MSI2 (192.168.1.3)** — already tuned; tune the existing draft/spec parameters.
-3. Settle slots per machine after each round (plan: ENG-LLM3 2, the rest 1), because
-   expert spill makes a second concurrent request cost far more than compute-split alone.
+1. **MSI2 (192.168.1.3)** — already tuned; tune the existing draft/spec parameters. Note
+   it runs a different engine binary (`strata.exe`) and architecture, so its `--spec` and
+   int8-KV vocabulary does not exist in `strata-poly`; only the method carries over.
+2. Slots. MSI-GP65 measured: `terminal\serve\server.py` serialises requests on a FIFO, so
+   there is no engine slot to set on that box, and a queued second request loses latency
+   (23.4 s against 13.1 s) but not throughput. ENG-LLM3 still to be measured at 2.
 
-Backups of every launch config touched: `.bak` on MSI, `.bak2` on X11SSV-Q.
+Backups of every launch config touched: `.bak` and `.bak-20261128` on MSI, `.bak2` on
+X11SSV-Q.
