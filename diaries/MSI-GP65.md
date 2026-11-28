@@ -40,11 +40,22 @@ the levers here are KV quantisation (`--kv q8_0` / int8) and the prompt-cache si
 not a smaller window — the opposite of what I did on X11SSV-Q, where I cut context to
 32768. Do not copy that part of the previous round across.
 
+Size check to confirm against the engine log: `docs/QWEN36.md` quotes about 45 KB per
+token for this 35B-A3B attention path (fp32 keys and values, 10 attention layers plus
+the MTP block). At 131072 cells that is roughly 5.6 GB of KV on an 8 GB card before any
+weights or expert cache, so expect the engine to push experts out to RAM unless the KV
+format is quantised. Get the engine's own KV figure from its startup log rather than
+trusting this arithmetic.
+
 ## Known headroom before measuring
 
-MSI's flag set is bare compared with MSI2's. MSI loads an MTP draft model file but
-passes **no** `--draft` / `--spec` / `--draft-model` flags, so speculative decoding
-never runs. MSI2 already uses dflash2 draft + int8 KV + mmap-experts + spec decode.
+MSI's `args[]` are the bare minimum: `--model`, `--max-context 131072`,
+`--expert-profile`, `--conversation-cache-mib auto`. Nothing else is set, so KV format,
+`--spec` depth, `--mtp-window`, expert-cache budget and prefill all run at defaults.
+The MTP draft layer is inside the model file itself
+(`Tiel-Coder-35B-A3B-MTP-UD-Q4_K_XL.gguf`), so drafts are available without a separate
+`--draft` flag — but the window and depth are untuned. MSI2 by contrast pins int8 KV,
+`--mmap-experts`, an expert-cache budget and an explicit spec depth.
 Docs: `C:\Users\Garnell\repos\PolyStrata\docs\` — SETTINGS.md, BENCHMARK_PROTOCOL.md,
 DETAILS.md (per-architecture opt-in switch tables), OLDER_GPUS.md (Turing sm_75
 section), Q8_KV.md, MULTI_GPU.md.
