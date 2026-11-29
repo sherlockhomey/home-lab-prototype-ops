@@ -65,3 +65,26 @@ conversation sizing, expert swaps. Read it before believing any speed difference
   takes its draft block from the model file and runs it by default.
 - Keep `-Base` pointing at a pristine config, and re-check each generated arm's `args:`
   echo for duplicated flags.
+
+## Second round, on MSI2 (`strata.exe`) — what the harness needed on top
+
+MSI2 (192.168.1.3, see [../diaries/MSI-Vector.md](../diaries/MSI-Vector.md)) needed a
+rewritten runner, at `C:\Users\Garnell\playground\msi2-arm\` on that box:
+`run-arm-v3.ps1` + `make-arm.ps1` (engine args) + `make-arm-env.ps1` (engine env vars via
+the config's `"env"` block, which `server.py` passes to `strata.exe`). Two additions were
+load-bearing:
+
+- **A live-args guard.** After the engine starts, read its `Win32_Process` command line,
+  assert every arm-specific flag is present and `--max-context` is unchanged, and abort the
+  arm if not. Without it the first batch produced four identical columns, because the serve
+  layer regenerates `"args"` from its own model record and silently drops hand edits — the
+  override has to go in `"user_args"`.
+- **Stop the serve layer by `server\.py`, not by config filename.** Arm configs carry
+  different names, so a filter written against one name lets a stale serve layer survive and
+  keep respawning the engine with base args.
+
+Also probe the LAN address, not loopback: MSI2's server binds `192.168.1.3:8080` only.
+Before tuning a box like this one, measure the drive and read the engine's own prefill plan
+(`file set ... does not fit the page cache ... -> about N GB read from the drive per 32768-
+token prompt`). If the arithmetic already puts you near the drive's ceiling, no flag on the
+list will move cold long prompts and the arms are better spent elsewhere.
