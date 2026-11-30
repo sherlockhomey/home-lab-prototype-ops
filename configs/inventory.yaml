@@ -136,7 +136,6 @@ home_fleet:
       - "The 26B-A4B MoE already downloaded is a good match for 8GB."
       - "Wire it before it takes on any role that involves moving weights."
 
-remote_lab_servers:
   - hostname: "ENG-LLM3"
     aka: "jupiter"
     role: "Inference anchor / highest aggregate capacity"
