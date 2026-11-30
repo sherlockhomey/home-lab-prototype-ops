@@ -43,18 +43,41 @@ takes its MTP draft block from the model file and runs it at `--window 8` by def
 refuses any wider window. The arm harness used for the round is documented in
 [polystrata-arm-harness.md](polystrata-arm-harness.md).
 
+MSI2 (192.168.1.3): see [../diaries/MSI-Vector.md](../diaries/MSI-Vector.md). Kept
+**`--kv k8v4`** applied through `"user_args"` (not `"args"` — the serve layer rebuilds
+`args` from its own model record and discards hand edits), context **131072 unchanged**.
+Expert cache 2294 → 2559 slots and drive passes per 32k prompt 7 → 6 (247 → 211 GB), worth
+~8-13% on a cold 128k prompt and warm decode 30.8 → ~48 tok/s. Rejected: `--kv-grow`,
+manual `--expert-cache 3072/4096`, `--draft-conf 0.6`, `STRATA_PF_SMALL=0`,
+`--host-core last`, `--conversation-cache-mib 0` / `--prompt-cache 1`,
+`--expert-cache-per-layer`, and three prefill-path env arms that left the prefill plan
+byte-identical. Reason most arms were flat: **the box is drive-bound at ~93% of its NVMe's
+sequential ceiling** (measured 1.74 GiB/s sequential, 0.60 GiB/s scattered at expert-blob
+size) because the 32.9 GiB expert set does not fit the 17.8 GiB page cache. Quality A/B
+matched on all six prompts and the 128k needle was correct in 19/19 arms. Speculation was
+already at maximum (`--draft dflash2 --spec 6 --draft-conf 0.8`); the brief's assumption
+that the config pinned `--spec 4` was wrong — that value is in the JSON but never reaches
+the engine.
+
 ## Next
 
-1. **MSI2 (192.168.1.3)** — already tuned; tune the existing draft/spec parameters. Its
-   launch config keeps `--max-context 131072` and that is a firm requirement too, same as
-   MSI-GP65: verify the window end to end rather than trusting the config line. Note it
-   runs a different engine binary (`strata.exe`) and architecture, so its `--spec` and
-   int8-KV vocabulary does not exist in `strata-poly` and vice versa — re-derive the flag
-   list from each binary's own `--help`. That config already pins int8 KV and `--spec 4`;
-   measure what each costs rather than assuming either is free.
-2. Slots. MSI-GP65 measured: `terminal\serve\server.py` serialises requests on a FIFO, so
+1. Slots. MSI-GP65 measured: `terminal\serve\server.py` serialises requests on a FIFO, so
    there is no engine slot to set on that box, and a queued second request loses latency
    (23.4 s against 13.1 s) but not throughput. ENG-LLM3 still to be measured at 2.
 
 Backups of every launch config touched: `.bak` and `.bak-20261128` on MSI, `.bak2` on
-X11SSV-Q.
+X11SSV-Q, `.bak-k8v4` on MSI2.
+
+Two method rules this round added, both learned the expensive way:
+
+- **Read the live engine command line before trusting any arm.** The serve layer's
+  `engine_args()` regenerates `"args"` from its own model record at every start, so a
+  hand-edit to the config is silently dropped and every "arm" runs the same base flags.
+  Durable overrides go in `"user_args"`. Assert each arm's flags are present on
+  `Win32_Process` for `strata.exe` (and that `--max-context` did not move) before probing.
+- **Match the serve layer by `server\.py` in its command line, not by config filename.** A
+  filter written against one config name lets another serve layer survive the stop and
+  keep respawning the engine with the wrong args.
+
+Also: these servers may bind the LAN address rather than loopback — MSI2 listens on
+`192.168.1.3:8080` only, so a `127.0.0.1` probe reads as a dead engine.

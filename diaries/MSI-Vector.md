@@ -166,3 +166,180 @@ graph TD
 Pivot Milestone: Migrated simulation environment to Clevo P65 (32GB RAM).
 Challenge: Encountered "Binary Phantom" where ansible command was missing after install.
 Resolution: Switched to pipx install ansible-core to prioritize the engine binaries. Rebuilt router-config/daemons manually to initialize routing services.
+
+---
+
+# MSI2 serving round, 2026-11-29 — PolyStrata arm sweep: one flag kept (`--kv k8v4`), and the box is drive-bound
+
+Read this first: [../tools/polystrata-bench.md](../tools/polystrata-bench.md) for the method
+and [../tools/polystrata-arm-harness.md](../tools/polystrata-arm-harness.md) for the harness.
+This box runs a **different engine binary and a different architecture** than MSI-GP65, so
+neither round's flag list carries over — each was re-derived from its own `--help`.
+
+## Machine and engine, as measured
+
+- Hostname `MSI2`, IP `192.168.1.3`, Windows 11 Pro 10.0.26200, WinRM reachable from MSI
+  (192.168.1.4). RTX 5070 Ti Laptop **12 GiB**, Ryzen 9 8940HX (16C/32T), **31.2 GiB RAM**,
+  Micron 2500 1 TB NVMe, driver 616.56, CUDA 13.4.
+- Model: `qwen3.8-flash-next-gsq-rco-iq2_xs`, 63.3 GiB in 2 shards, context **131,072**.
+- Engine `terminal\engine\strata.exe` (not `strata-poly`). Launch:
+  `terminal\run-iq2_xs.bat` → `serve\server.py --engine strata --config strata-iq2_xs.json
+  --host 192.168.1.3 --port 8080`. Config `terminal\strata-iq2_xs.json`,
+  log `terminal\strata-iq2_xs.log`.
+- **The server binds the LAN address, not loopback.** Probes to `127.0.0.1:8080` fail;
+  use `http://192.168.1.3:8080/v1/chat/completions`.
+
+### Two traps in the serve layer, both cost real measurement time
+
+1. **The JSON's `"args"` is not what runs.** `engine_args()` rebuilds them from the serve
+   layer's own model record on every start, so hand-edits to `"args"` are silently
+   discarded. The live engine was running `--draft dflash2 --spec 6 --draft-conf 0.8`
+   while the file said `--spec 4 --mtp <rt>` — and the `--mtp rt` path does not exist in
+   this build at all. The only durable override is **`"user_args"`**
+   (`strata_control/user_args.py`): merged over the generated args at every start, "for the
+   same flag the person's value wins".
+2. **A stale serve layer keeps respawning the engine with base args.** Any stop/kill filter
+   must match `server\.py` in the command line, not a config filename — arm configs use
+   different names and survive a filter written against the base one.
+
+Guard adopted for this round: before probing, read `Win32_Process` for `strata.exe` and
+assert every arm flag is present and `--max-context 131072` is intact; abort the arm if not.
+That guard is what exposed trap 1 and 2. Without it, the first batch of four "arms" all ran
+base flags and produced four identical columns.
+
+## The finding that frames everything else: this box is at the NVMe ceiling
+
+The engine's own prefill plan, at rest:
+
+```
+strata: prefill plan: chunk 5376, ring 96 kept: file set 32.9 GiB does not fit the page
+  cache 17.8 GiB -> about 247.1 GB read from the drive per 32768-token prompt (7 chunks);
+  no option does better (the set cannot fit: fewest passes win)
+```
+
+Drive measured directly on MSI2 (reads only, `WriteThrough` + forward seeks to defeat the
+system cache — `tools/polystrata-arm-msi2/drive-read.ps1`):
+
+| Pattern | Sustained |
+| --- | --- |
+| sequential, 4 MiB blocks | **1.74 GiB/s** |
+| scattered 1.34 MiB reads (expert-blob size: 33 GiB / 24576 blobs) | **0.60 GiB/s** |
+| scattered 1.34 MiB, 4 reads per seek | 1.16 GiB/s |
+
+A 128,619-token prompt is ~4 × 32,768-token chunks, so ~988 GB of drive reads. Base arm:
+608.9 s → **1.62 GB/s, about 93% of the drive's sequential ceiling.** There is no prefill
+headroom left to reclaim, which is why every prefill-path arm measured flat. **No flag on
+this box makes a cold long prompt meaningfully faster.**
+
+The size of the RAM gap, from our own repo: `docs/bench-results/2026-11-02-community-rtx-
+5070-ti-qwen3-8-flash-next-iq2-xs` is the same model on a similar GPU with **63.9 GiB RAM**
+and gets **1491.9 tok/s on a 4K prompt**. MSI2 gets ~106 tok/s on the same probe. At 64 GiB
+the 32.9 GiB expert set fits the page cache and those 7 passes collapse to one. That is the
+whole gap, and it is a hardware answer, not a config one. (The 2026-11-25 community entry
+is MSI2's own run, same box — it shows 76.1 tok/s fresh 4K and 527-1740 tok/s on 16K, the
+spread being whether the expert set happened to be cached.)
+
+## Kept: `--kv k8v4`
+
+Smaller KV freed VRAM and the expert cache claimed it immediately:
+
+| | before (`--kv int8`) | after (`--kv k8v4`) |
+| --- | ---: | ---: |
+| resident experts | 2294 | **2559** (+11.6%) |
+| expert cache VRAM | 3.10 GiB | 3.45 GiB |
+| prefill chunk | 5376 | **5888** |
+| drive passes per 32k prompt | 7 | **6** |
+| drive reads per 32k prompt | 247.1 GB | **211.0 GB** (−15%) |
+| VRAM free with everything loaded | 1330 MiB | 1328 MiB |
+
+Probes: `L1` 5,315-token cold / `L2` `L3` same prompt resent / `Lfresh` fresh 5.3k /
+`S` 78-token short / `XL1` **128,619-token cold** prompt with a `LANTERN` needle at 55% /
+`XL2` same prompt resent. Each important arm run twice.
+
+| Probe | base | base (2nd) | k8v4 | k8v4 (2nd) |
+| --- | ---: | ---: | ---: | ---: |
+| XL cold wall (s) | 608.9 | 612.7 | **532.1** | 584.7 |
+| XL cold read (tok/s) | 211.2 | 209.9 | **241.7** | 220.0 |
+| XL warm read (s) | 0.1 | 0.1 | 0.1 | 0.1 |
+| XL warm decode (tok/s) | 30.8 | 37.1 | **51.6** | 44.2 |
+| 5.3k warm decode (tok/s) | 52.1 | 50.3 | **59.1** | 56.3 |
+| 5.3k cold read (tok/s) | 106.3 | 98.5 | 109.5 | 105.7 |
+
+Honest reading: **~8-13% on cold long prompts** (the mechanism is unambiguous — 15% fewer
+gigabytes off a drive-bound path — but the spread between repeats is wide), and a real but
+noisy warm-decode gain. Run-to-run spread across all arms was 532 s to 1410 s on XL1, so
+single-sample differences under ~15% on this box are not real.
+
+### Numerics check, because this is the fleet's main model
+
+- Quality A/B through the same restart path, six greedy prompts (fact / arithmetic / Go /
+  Python→Rust / prose / long-context risk): **identical answers on all six**, `q1` exact,
+  `q2` 214.5 km both, race-condition paragraph near-verbatim both.
+- 128k needle recall: **correct in 19 of 19 arms**, every depth and every KV setting.
+- Not a formal eval. A harder eval gate over both arms is ~40 min of box time if wanted.
+
+## Rejected, with numbers
+
+| Arm | XL cold wall (s) | XL warm dec | Verdict |
+| --- | ---: | ---: | --- |
+| `base` | 608.9 / 612.7 | 30.8 / 37.1 | control |
+| `--kv k8v4` | **532.1 / 584.7** | 51.6 / 44.2 | **kept** |
+| `--expert-cache-per-layer` (with k8v4) | 548.4 | 40.3 | within noise of k8v4, no reason |
+| `--conversation-cache-mib 0`, `--prompt-cache 1`, both | 575.1 / 572.4 / 542.6 | 12.3 / 23.7 / 42.6 | neutral; freeing parked-conversation RAM did **not** grow the page cache (17.7 → 17.8 GiB) — the engine sets that budget, not the OS |
+| `--conversation-cache-min-free-mib 512` | 627.4 | 49.5 | neutral; parking shortfall shrank 2584 → 559 MiB but still refused (free RAM genuinely ~0.3 GiB mid-probe) |
+| `--host-core last` | 586.5 | 14.8 | no gain |
+| `STRATA_NV_CHUNK=16`, `STRATA_PREFILL_CPU_SHARE`, both | 601.7 / 633.6 / 606.3 | 49.5 / 44.2 / 50.0 | **prefill plan byte-identical** (chunk 5376, 247 GB, 7 passes). Expected: the plan already says no option does better. The CPU share is also **already ON by default** for chunks ≤3584 tokens, so that arm pushed on an open door |
+| `STRATA_PF_SMALL=0` | **1410.8** | 44.2 | **2.3× worse. Do not use** |
+| `--kv-grow` | 1001.7 | **10.0** | 64% slower cold, warm decode collapses |
+| `--expert-cache 3072` / `4096` | 992.4 / 934.8 | 43.3 / 38.8 | **the trap of the round**: the plan *improves* (4 chunks, 139.8 GB!) but wall time gets worse — borrowed VRAM shrinks the page cache 17.7 → 16.7 GiB — and 4096 leaves **130 MiB VRAM free, engine logs "LOW: requests may stall"**. The plan optimises bytes; the box pays in thrash. Leave `--expert-cache auto` |
+| `--draft-conf 0.6` | 611.0 | **16.2** | keep 0.8 |
+| `--draft-cap 8` | — | — | no gain over the default cap of 6 on Windows |
+
+Speculation is already at its practical maximum: the live dflash2 drafter with
+`--spec 6 --draft-conf 0.8 --draft-fallback none` beat every variant tried. The drafter
+pack is `PolyStrata-data\dflash2\qwen3.8-flash-next-dflash2.q4_0.pack` + `draft_vocab.bin`.
+
+## 132k context, verified end to end
+
+| Probe | Result |
+| --- | --- |
+| 138,209-token prompt | refused in 0.2 s: `request exceeds the context window: prompt (138209 tokens) leaves no room to answer in the context (131072)` — enforcement, not silent truncation |
+| 128,619 tokens, cold | read 220-242 tok/s, needle at 55% correct |
+| 128,619 tokens, resent | read 0.1 s (128,614 of 128,619 cached), decode 44-52 tok/s |
+| needle, all arms | **19 / 19 correct** |
+
+An earlier "OVER132k ACCEPTED" reading was a harness artifact (`Record()` writes into the
+pipeline, so the count check was meaningless). Reading the raw curl response showed a
+correct refusal. Fix the harness before believing a context violation.
+
+## Config now in effect
+
+`C:\Users\Garnell\repos\PolyStrata\terminal\strata-iq2_xs.json`, previous kept as
+`strata-iq2_xs.json.bak-k8v4`. The change is **one entry in `"user_args"`**, never in
+`"args"`:
+
+```json
+"user_args": [ "--kv", "k8v4" ]
+```
+
+Verified off the live `strata.exe` command line after restart — single `--kv k8v4` (no
+leftover `--kv int8`), `--max-context 131072`, `--expert-cache auto`, `--prefill auto`,
+`--draft dflash2 --spec 6 --draft-conf 0.8`, `--mmap-experts --vision`, expert cache 2559
+slots, prefill plan 6 chunks / 211.0 GB, 1328 MiB VRAM free, health check answering.
+
+Arm harness for this box lives on MSI2 at `C:\Users\Garnell\playground\msi2-arm\`
+(`run-arm-v3.ps1` with the live-args guard, `make-arm.ps1`, `make-arm-env.ps1` for arms
+that set engine env vars via the config's `"env"` block, per-arm `bench.json` /
+`engine-log.txt` / `needle.txt` / `quality.json`, batch logs 1b / 3 / 4 / 5 / 6 / 7), with
+copies in this repo under `tools/polystrata-arm-msi2/`.
+
+## What is left on this box
+
+1. **RAM.** 32.9 GiB of expert files against 17.8 GiB of page cache. At 64 GiB the set
+   fits and the repeat reads stop; that is the 14× prompt-speed difference from the
+   63.9 GiB box above. Board has 2 slots and is at 32 GB, so this is the upgrade.
+2. A faster NVMe only if RAM stays at 32 GB, and it buys less: already drive-bound at
+   ~93% of sequential, so it scales the floor rather than removing the passes.
+3. If neither happens, lean on the warm path: a resent 128k prompt reads in 0.1 s and
+   decodes 44-52 tok/s, so agent loops that resend a conversation sit in a completely
+   different regime from a cold 128k first turn (~9 minutes).

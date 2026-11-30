@@ -254,3 +254,12 @@ the finding: check the engine's own per-token cache size before quantising anyth
 on this model family the prefill lever is `--prompt-batch` and the decode lever is the
 RAM expert budget.
 
+*(Update after the MSI2 round, 2026-11-29 — [MSI-Vector.md](MSI-Vector.md): the
+"different vocabulary" warning was right and both boxes needed their flag list re-derived
+from their own `--help`. Note MSI2's `--kv` is a genuine lever where this box's was not —
+there `--kv k8v4` freed VRAM, grew the expert cache 2294 → 2559 and cut drive passes 7 → 6.
+So the round's "KV quantisation is the wrong lever" finding is specific to `strata-poly`
+plus this attention layout, not a rule for the fleet. The two boxes also bottleneck
+opposite ends: MSI is compute-bound on the 2070 at long context, MSI2 is drive-bound on a
+32.9 GiB expert set that will not fit its 17.8 GiB page cache.)*
+

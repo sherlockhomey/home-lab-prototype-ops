@@ -87,6 +87,12 @@ home_fleet:
       - "Only realistic QLoRA candidate on this side of the lab: 7-9B comfortable, 14B tight."
       - "Wiring the idle 2.5 GbE port is the cheapest network win available."
       - "RAM is 32GB while the loaded model is 63GB - offload is doing real work here."
+      - "Measured 2026-11-29: the 32.9GB expert set does not fit the 17.8GB page cache,"
+        "so a long prompt re-reads the NVMe ~7 times and runs at ~93% of the drive's"
+        "sequential ceiling (1.74 GB/s). RAM capacity, not config, is the limit here."
+        "See diaries/MSI-Vector.md."
+      - "Serving config now pins --kv k8v4 (set in the config's user_args, not args);"
+        "bought 265 more resident experts and one fewer drive pass per 32k prompt."
 
   - hostname: "CLEVO"
     role: "Mid-size inference node"
