@@ -343,3 +343,152 @@ copies in this repo under `tools/polystrata-arm-msi2/`.
 3. If neither happens, lean on the warm path: a resent 128k prompt reads in 0.1 s and
    decodes 44-52 tok/s, so agent loops that resend a conversation sit in a completely
    different regime from a cold 128k first turn (~9 minutes).
+
+---
+
+# MSI2 serving round, 2026-12-01 — PolyStrata RAM-offload sweep: the 6× prefill win is real, and it is bought with free RAM
+
+Same harness, same box, same model as the 2026-11-29 entry
+([../tools/polystrata-bench.md](../tools/polystrata-bench.md),
+[../tools/polystrata-arm-harness.md](../tools/polystrata-arm-harness.md)). Two questions,
+both left open by the last round, because this box is drive-bound at ~583 MB/s effective:
+
+1. Can a **RAM copy of the experts** (pinned arena, mapped view closed) break the drive
+   ceiling? The 63.9 GiB box gets its speed from exactly that.
+2. Where is the **VRAM expert-cache knee** — does raising `--expert-cache` above the auto
+   2565 slots buy anything?
+
+Four + three + two arms, all with `--kv k8v4`, `--max-context 131072`, the live dflash2
+drafter, XL = 128,619 tokens with a `LANTERN 4711` needle at 55%. **Needle correct in every
+arm of every batch (9/9).** Serving was stopped for the whole sweep (user-approved).
+
+## 1. The RAM copy: 6× on prefill, reproducible
+
+| arm | RAM copy of experts | XL1 read tok/s | XL1 s/32k | XL1 decode | XL2 (128k resent) |
+| --- | --- | --- | --- | --- | --- |
+| `rb-base` (mapped view, auto) | none | 227 | 144.6 | 9.7 | 2.7 s, 47.0 tok/s |
+| `rb6` | 6 GiB | ~226 | 223.4 | — | — |
+| `rb10` | 10 GiB | **1328** | **23.4** | 20.4 | re-read 128k (anomaly) |
+| `rb10rep` | 10 GiB | **1333** | **24.6** | 15.9 | 0.2 s, 128,614 cached, 20.7 |
+| `rb14` | 14 GiB | 1016 | 31.9 | 26.8 | re-read 119.9 s (anomaly) |
+| `rb14rep` | 14 GiB | 1021 | 32.1 | 26.8 | 0.2 s, 128,614 cached, 29.6 |
+
+- **The win reproduces** (23.4 → 24.6 s/32k, 1328 → 1333 tok/s) and the needle still lands.
+- **The anomalies did not.** Both batch8 "warm 128k reuse lost" results were single-shot:
+  the reruns cached 128,614 of 128,619 tokens and answered in 4-6 s. Do not book a defect
+  from one sample.
+- **The ranking flipped on rerun**: 10 GiB is the faster prefill, 14 GiB the faster decode
+  (XL1 26.8 vs 15.9 tok/s, Lfresh 39.5 vs 26.5). Pick by workload, not by size.
+- Why 6 GiB is *worse than base*: the pinned copy is what kills the OS page cache. Once the
+  copy eats the headroom, `platform::file_cache_keeps(avail, arena_bytes, read_bytes)`
+  fails, the plan prints `0.0 GiB available for the page cache (the file tier reads
+  unbuffered: none)`, and the experts that are *not* in the copy stream at the drive's
+  ~1.5 GB/s with no cache behind them (`engine/src/core/expert_source.cpp:999-1035`:
+  "the mapped view of the experts is closed before startup load"). 10 GiB is where enough
+  of the hot expert set is inside the copy that the unbuffered path stops mattering.
+- Cost: **10-14 GiB of RAM is pinned**, so free RAM during an XL prompt drops to ~10 GB
+  (rb10) or 6-7 GB (rb14) on a 31.2 GiB box. The mapped-view arms instead let the OS cache
+  grow to ~23.8 GB and report 0.3 GB free — the same pressure, held by the OS rather than
+  by the process.
+- The planner's own arithmetic is pessimistic on this box and should not be quoted as a
+  measurement: it predicted `211.0 GB read from the drive per 32768-token prompt` for base
+  where the streamed amount was ~16.3 GB, and it sizes the page-cache input from free RAM
+  rather than from what the cache actually grows to.
+
+## 2. The VRAM expert-cache knee sits just above 4.0 GiB
+
+`--expert-cache` swept up from the auto 2565 slots (3.45 GiB), mapped view left on:
+
+| arm | GPU caches | XL1 s/32k | XL1 decode | XL2 (128k resent) | L1 decode | S decode |
+| --- | --- | --- | --- | --- | --- | --- |
+| `rb-base` (auto 2565) | 3.45 GiB | 144.6 | 9.7 | 2.7 s, 47.0 | 11.1 | 24.8 |
+| `ec2688` | 3.8 GiB | 144.3 | 10.2 | 2.7 s, 50.0 | 14.2 | 24.8 |
+| `ec2816` | 4.0 GiB | 141.3 | 9.6 | 5.5 s, 22.6 | 10.1 | 11.6 |
+| `ec2944` | 4.1 GiB | **268.8** | 10.5 | **1092.6 s — cold, `CachedTok 0`** | 12.0 | 25.3 |
+
+- Prefill is **flat at 141-145 s/32k** across 3.45→4.0 GiB: the VRAM cache buys decode, not
+  prefill (decode expert-cache hit rate 41-54% → 71-73%; L3 45.2 → 66.8 tok/s).
+- One notch past that, the engine gives up the structures that make XL prompts fast, both
+  visible in `terminal\strata-iq2_xs.log`:
+  `layer-major off for this prompt: no VRAM for a super-chunk on CUDA0 (556 MiB free; the
+  smallest, 14292 tokens, needs 772 MiB with the 96 MiB margin)` and
+  `conversation cache: skip parking (physical RAM admission; need 227 MiB plus 2560 MiB
+  floor, 303 MiB available)`. Prefill +86%, and the 128k resend re-reads the whole context.
+- `ec2944`'s arm wall was 53 min (XL1 1071.9 s + XL2 1092.6 s, both cold) against ~15-18 min
+  for every other arm. That is the cost of running one probe past the knee.
+- Do not read `ec2816` as "free 21% win": its XL2/S decode dropped while `ec2688`'s rose,
+  with one sample each. The defensible statement is: **stay at or below the auto cache, or
+  +123 slots; do not chase VRAM for prefill.**
+
+## 3. Answer quality: the resident budget changes nothing, and two prompts are broken in every arm
+
+batch8 and batch9 ran **without** the `-Quality` switch, so the config that looked fastest had
+no answer-quality evidence. A third batch fixed that: `basequal` = the live serving config
+(auto caches, `--kv k8v4`) run end to end with `-Quality`. Its bench row matches rb-base
+within noise — XL1 **148.9 s/32k**, XL2 resend 3.2 s / 39.5 tok/s — so it is a fair reference.
+
+Six probes (`q1_fact` exact-string, `q2_math` word problem, `q3_code` Go two-sum, `q4_rust`
+Python→Rust, `q5_prose` three-sentence explanation, `q6_sum` two-sentence summary of a 2,399-token
+Go passage), run identically on `basequal`, `rb10rep`, `rb14rep`:
+
+| probe | `basequal` (auto) | `rb10rep` (10 GiB) | `rb14rep` (14 GiB) |
+| --- | --- | --- | --- |
+| `q1_fact` | `KV OK` | `KV OK` | `KV OK` |
+| `q2_math` | `214.5 km` | `214.5 km` | `214.5 km` |
+| `q3_code` | **empty final text** | empty | empty |
+| `q4_rust` | complete Rust `fib` (107 ch) | **truncated mid-expression** (83 ch) | complete (107 ch) |
+| `q5_prose` | 3 correct sentences (379 ch) | 3 sentences (355 ch) | 3 sentences (352 ch) |
+| `q6_sum` | **empty final text** | empty | empty |
+
+- **The resident budget does not degrade answers**: everything that answers, answers the same
+  way in all three arms. So the 5.9× prefill win is not paid for in output quality.
+- `q3_code` / `q6_sum` return reasoning but **no final text in every arm**, including the
+  untouched serving config: a serve-layer or token-budget artifact to chase separately, not a
+  config effect. `q4_rust` truncating in exactly one of three arms says the truncation budget
+  is marginal on that prompt, so do not read it as a 10 GiB penalty.
+
+## Verdict for this box
+
+1. **Keep `--kv k8v4` and the auto expert cache.** No VRAM change is justified; the sweep
+   found nothing above auto worth its risk, and one notch above it is catastrophic.
+2. **`--resident-budget-gib 10` is the first change that actually breaks the drive ceiling on
+   this box** (144.6 → 24.6 s/32k, 5.9×), it survives replication, and **it costs nothing in
+   answer quality** (§3). What it still costs: 10 GiB pinned on a 31.2 GiB box, and the warm
+   small-prompt path gets slower (L3 28.8 vs 45.2 tok/s; XL1 decode is a mixed 15.9 vs 9.7).
+   Not adopted this round — it is a real trade, not a free flag, and the box's dominant
+   pattern is the resend loop, where the warm path (0.2 s read) already beats it. The win is
+   for **cold** 128k first turns. `--resident-budget-gib 14` trades the other way
+   (32.1 s/32k prefill, 26.8 tok/s XL1 decode).
+3. **`q3_code` / `q6_sum` empty answers, root-caused on the live endpoint:** the serve layer
+   puts chain-of-thought in `reasoning_content` and the answer in `content`, and reasoning
+   counts against `max_tokens`. `max_tokens: 16` on a 58-token prompt returned
+   `content: ""` with 16 completion tokens spent on reasoning; the same prompt at
+   `max_tokens: 64` returned `content: "BACK UP"`, `reasoning_content` present,
+   `finish_reason: stop`. The harness's quality probes ran at a small `max_tokens`, so the
+   two "empty" answers are a **token-budget artifact of the probe**, not a model or config
+   defect. Any client with a small `max_tokens` on this thinking model will see empty
+   answers — that is a real trap for consumers, not just for the harness.
+
+## Harness notes (the round cost 30 idle minutes to a driver bug)
+
+- A chained launcher (`wait10.ps1`) was **never started** — I believed the plan instead of
+  the process table. batch9 finished at 22:25 and nothing ran until I checked
+  `Win32_Process` command lines at 22:29. Assert the process exists after launching it.
+- Local follower scripts die at their own wall-clock cap while the remote batch keeps
+  running; "no new output" is evidence about the watcher, not the run.
+- `quality.json` is a map keyed by prompt tag (`prompt_tok` / `reasoning_head` / `text` /
+  `decode_tok_s`), not an array of rows; a reader that guesses the shape reports "no
+  quality output" instead of raising.
+
+## Serving restored (2026-12-01 23:35)
+
+batch11 left three processes behind on the **arm** config (`strata-msi2-rb-base.json`), one of
+them holding the 8080 listener — an arm that ends does not necessarily clean the serve layer
+up. Killed `server.py` (both the `.venv` and the system-`Python312` copies) and `strata.exe`,
+relaunched `terminal\run-iq2_xs.bat`, then verified rather than assumed:
+
+- `192.168.1.3:8080` listening again, served from `strata-iq2_xs.json`.
+- Live `strata.exe` command line: exactly one `--kv k8v4`, `--max-context 131072`,
+  `--expert-cache auto`, no `--resident-budget-gib`, no `--expert-cache` override.
+- `POST /v1/chat/completions` → `content: "BACK UP"`, `finish_reason: stop`,
+  58 prompt / 31 completion tokens, 53 cached.
