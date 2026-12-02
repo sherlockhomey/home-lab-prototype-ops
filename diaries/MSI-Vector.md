@@ -492,3 +492,38 @@ relaunched `terminal\run-iq2_xs.bat`, then verified rather than assumed:
   `--expert-cache auto`, no `--resident-budget-gib`, no `--expert-cache` override.
 - `POST /v1/chat/completions` → `content: "BACK UP"`, `finish_reason: stop`,
   58 prompt / 31 completion tokens, 53 cached.
+
+## Follow-up, 2026-12-02 — an on-demand XL profile, not a live-config change
+
+Asked whether `--resident-budget-gib 10` should be added to the serving JSON. Not for this
+box's live endpoint, and the numbers say why: MSI2 serves `modelRoles.advisor` (the turn
+reviewer) and `smol` — small prompts, warm prefix, single slot, latency-sensitive. That is
+exactly the path the flag slows (L3 45.2 → 28.8 tok/s; 128k resend decode 47.0 → 20.7), and
+free RAM at rest measured **10.0 GiB of 31.2 GiB**, so a 10 GiB pinned arena has no admission
+headroom left. `--resident-budget-gib 14` is ruled out by the same measurement.
+
+What was added instead is a second profile you start when the work is a cold long document,
+one at a time on the same endpoint:
+
+- `terminal\strata-iq2_xs-xl10.json` — a copy of the live JSON with
+  `user_args = ["--kv","k8v4","--resident-budget-gib","10"]` and `log` moved to
+  `strata-iq2_xs-xl10.log`; port stays 8080.
+- `terminal\run-iq2_xs-xl10.bat` — same launcher, but it refuses to start while something
+  already owns 8080, so it cannot double-load 63.9 GiB of experts into 31.2 GiB of RAM.
+
+Verified rather than assumed: the JSON parses on the box and reports the intended
+`user_args` / `log` / `port`; the live JSON's SHA-256 is unchanged (`53B3B091…`); and the
+guard, run under real `cmd` semantics with the live serve up, prints the refuse branch. The
+profile has **not** been started — its flags are the already-proven `rb10` arm set
+(24.6 s/32k, needle correct), so the only new thing is the JSON plumbing.
+
+Two things about the live serve worth recording, both found while doing this:
+
+1. Two `serve\server.py` processes are up (`terminal\.venv` pid 39664 and system
+   `Python312` pid 32756) and the 8080 listener is the **system-Python** one. That is the
+   same shape flagged as leftovers on 2026-12-01, so it is the launcher's normal shape, not
+   a leak — but it means "which python owns the endpoint" cannot be assumed from the `.bat`.
+2. The running engine command line carries `--draft dflash2 --draft-model … --spec 6
+   --draft-conf 0.8`, none of which appear in the live JSON (`args` there says `--spec 4`,
+   `--mtp …`, `--spec-min-p 0.5`). The config JSON is **not** the sole source of the engine
+   command line, so it is not the whole truth when comparing arms.
