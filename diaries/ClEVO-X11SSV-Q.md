@@ -86,3 +86,79 @@ idle, likely a bogus SMBus value), so thermals cannot be confirmed from WMI.
 2. PCIe-to-NVMe adapter or a board with an M-key slot, if the disk ever matters — it
    does not for inference today.
 3. PSU, if the 41s keep recurring.
+
+# Strata engine port (Inkling-2-Mini-SQ-10), 2026-12-03
+
+The same box, the new engine: Strata (`D:\repos\Strata`) serving
+`Inkling-2-Mini-SQ-10.strata` through `serve/server.py` on 192.168.1.5:8080. The run
+config `D:\repos\Strata\terminal\strata-inkling-2-mini-sq-10 .json` (space in the name —
+that is what setup wrote) carried the PolyStrata expert split as engine args:
+`--vram-experts-gb 1.77 --ram-experts-gb 5.84 --ssd-experts`. That transplant is the
+whole story of this round.
+
+## Root cause, isolated with the engine's own `--bench`
+
+`strata-inkling.exe --bench --prompt-len 1024 --gen 64`, one run ~70 s, direct — the
+serve layer adds nothing except its own config file (proven, see the arm-20 note):
+
+| Arm | experts placement | prefill tok/s | decode tok/s |
+| --- | --- | --- | --- |
+| ported PolyStrata split (`1.77 / 5.84 / --ssd-experts`) | 615 VRAM / 2457 SSD | 16.3 | **0.4-0.6** |
+| **auto (flags removed)** | **1167 VRAM (3.27 GiB) / 1905 host** | **34.5** | **6.9** |
+| auto + `--vram-experts-gb 4.5` | capped at 1167 anyway | 34.3 | 6.9 |
+| auto + DSpark drafter | DSpark took 76 MiB | 34.3 | 5.7 (net loss) |
+| `--cpu-threads 16` | auto | 34.6 | 6.9 (no gain; 8 logical cores) |
+| `STRATA_INK_EXACT=0` (force GPU copy-lane) | auto | 34.2 | 6.8 (worse) |
+| `STRATA_INK_DRAFTER=dflash2` | REFUSED: experts need 8.0 GiB, 2.6 fit with the drafter | — | falls back to auto |
+
+The split lands 2457 experts on SSD with a 59-slot pinned DMA ring; the launch probe
+measures both cold lanes at **2.2-2.5 s/token** and decode crawls at 0.4-0.6. Auto keeps
+1167 experts on the card and a 5.09 GB host arena (pageable + pinned bounce ring — the
+arena exceeds the 35%-of-available-RAM pin rule at 11 GB free); the probe picks the CPU
+lane at 76 ms/token and decode lands at 6.9. InkTier explicitly refuses a RAM copy of
+the card's experts (3.27 GiB more vs 10.34 available, 4.74 already planned) — the
+`--ram-experts-mib -1` parity PolyStrata enjoys here is not reachable on this engine at
+16 GB. Winner: **plain auto, no flags, no env**.
+
+**Arm-20 caution:** a serve arm that "ran the winner config" and still showed 0.4-0.5
+was a harness bug — the config file had never been pushed to the box and the launcher
+fell back to the space-named base file. The live engine's command line (`Get-CimInstance
+Win32_Process`) is the only proof of what args are actually in effect; the config file on
+disk proves nothing by itself.
+
+## Serve-tier result (arm 21, winner config)
+
+`D:\repos\Strata\terminal\strata-inkling-2-mini-sq-10.json` (no space — the name
+`run-inkling-2-mini-sq-10.bat` already targets): base config minus the three expert
+flags, ctx 131072, vision kept, drafting auto (engine chose `--draft off` for this card).
+Probes are the same Go-snippet material as the 11-27 round.
+
+| Probe | prompt tok | read tok/s | decode tok/s |
+| --- | --- | --- | --- |
+| L cold / warm | 5667 | 29.8 / cached (1.0 s) | 6.4 / 6.4 |
+| short | 41 | — | 7.6 |
+| XL cold / warm | 8844 | 28.8 / cached (1.2 s) | 6.2 / 6.2 |
+
+Needle at 8.8k context returned correct (`4711`). Engine log: `experts=1167 VRAM / 1905
+host`, Auto Host KV Offload keeps all 131072 KV tokens mapped in host RAM (2.1 GiB) —
+free RAM at rest 2.6 GB, GPU 6709/8192 MiB. The serve tier matches the direct bench
+(6.2-7.6 vs 6.9 decode; ~29 vs 34.5 prefill, the difference being serve's host-KV
+offload and 131k context vs the bench's 32k).
+
+## Against PolyStrata, same box
+
+| | PolyStrata (UD-Q3_K_XL, ctx 32k) | Strata (SQ-10, ctx 131k) |
+| --- | --- | --- |
+| prefill | 21-25 tok/s | **29-35 tok/s** |
+| decode | **19.6-19.8 tok/s** | 6.2-7.6 tok/s |
+| warm resend | instant (prompt cache) | instant (prompt cache) |
+| why | `--ram-experts-mib -1` keeps all experts in RAM | InkTier refuses the RAM copy at 16 GB; cold experts cost ~76 ms/tok on the CPU lane |
+
+Same caveats as any cross-engine row: different quantisation (SQ-10 vs UD-Q3_K_XL) and
+4x the context window. The decode gap is the MoE cold-expert path: PolyStrata's GGUF
+stack runs its RAM-resident experts through faster CPU kernels than Strata's hybrid
+lane on this DDR4-2667 i7-6700K. **For this box and this model family, PolyStrata stays
+the serving choice for chat speed; Strata is the better prefiller and the only one that
+will hold a 131k context.** PolyStrata's scheduled task `PolyStrataCLEVO` and its files
+were not touched; the space-named base JSON is left pristine — the no-space file is what
+the bat and the arms load.
